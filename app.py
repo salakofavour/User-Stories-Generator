@@ -4,6 +4,12 @@ import os
 
 sys.path.append(os.path.join(os.path.dirname(__file__), 'src'))
 
+from src.components.epic_interface import (
+    initialize_epic_session_state,
+    epic_creation_form,
+    epic_detail_view,
+    epics_sidebar
+)
 from src.components.chat_interface import (
     initialize_session_state, 
     display_chat_history, 
@@ -24,8 +30,8 @@ from src.utils.llm_handler import LLMHandler
 from src.utils.database import DatabaseManager
 
 st.set_page_config(
-    page_title="User Story Generator",
-    page_icon="📝",
+    page_title="Epic & User Story Generator",
+    page_icon="📋",
     layout="wide",
     initial_sidebar_state="expanded"
 )
@@ -167,7 +173,7 @@ def show_generation_interface(llm, db):
                 
                 # Save to database
                 for story in stories:
-                    db.save_user_story(
+                    db.save_user_story_legacy(
                         st.session_state.session_id,
                         story_set_id,
                         story
@@ -186,6 +192,98 @@ def show_generation_interface(llm, db):
             st.error("Please enter a name for the story set.")
         if not user_input:
             st.error("Please describe the user stories you need.")
+
+def show_overview_page(db):
+    """Show the main overview page"""
+    st.header("🌟 Welcome to Epic & User Story Generator")
+    
+    st.markdown("""
+    This application helps you create **Epics** and their associated **User Stories** using AI assistance.
+    
+    ### What are Epics and User Stories?
+    
+    **📋 Epic:** A large body of work that represents a significant business capability or user outcome. 
+    Epics contain business objectives, acceptance criteria, and are broken down into multiple user stories. 
+    They typically span several weeks or months and align with strategic goals.
+    
+    **📝 User Story:** A short, simple description of a feature told from the user's perspective. 
+    Following the format: "As a [persona], I want [functionality], so that [benefit]." 
+    User stories are created within the context of an epic to ensure alignment with business objectives.
+    
+    ### How it works:
+    
+    1. **Create an Epic** - Define your high-level business objective with acceptance criteria and priority
+    2. **Generate User Stories** - AI creates detailed stories that fulfill your epic's business goals
+    3. **Estimate & Plan** - Get epic-level and story-level estimates based on your team configuration
+    4. **Version & Track** - Save versions of your epics and track their evolution over time
+    5. **Accept & Learn** - Mark epics and stories as accepted to train the AI for better future generations
+    
+    ### Get Started:
+    
+    Click **"➕ Create New Epic"** in the sidebar to begin creating your first epic!
+    """)
+    
+    # Show statistics if there are existing epics
+    epics = db.get_epics(st.session_state.session_id)
+    
+    if epics:
+        st.divider()
+        st.subheader("📊 Your Progress")
+        
+        # Calculate statistics
+        total_epics = len(epics)
+        accepted_epics = sum(1 for epic in epics if epic.get('is_accepted'))
+        
+        total_stories = 0
+        accepted_stories = 0
+        
+        for epic in epics:
+            stories = db.get_user_stories_by_epic(epic['id'])
+            total_stories += len(stories)
+            accepted_stories += sum(1 for story in stories if story.get('is_accepted'))
+        
+        # Display metrics
+        col1, col2, col3, col4 = st.columns(4)
+        
+        with col1:
+            st.metric("Total Epics", total_epics)
+        
+        with col2:
+            st.metric("Accepted Epics", f"{accepted_epics}/{total_epics}")
+        
+        with col3:
+            st.metric("Total User Stories", total_stories)
+        
+        with col4:
+            st.metric("Accepted Stories", f"{accepted_stories}/{total_stories}")
+        
+        # Recent epics
+        st.subheader("📋 Recent Epics")
+        
+        for epic in epics[:3]:  # Show last 3 epics
+            with st.expander(f"📋 {epic['title']} ({epic['priority']} Priority)"):
+                st.write(epic['description'][:200] + ("..." if len(epic['description']) > 200 else ""))
+                
+                if epic.get('business_objective'):
+                    st.caption(f"**Business Objective:** {epic['business_objective'][:100]}{'...' if len(epic['business_objective']) > 100 else ''}")
+                
+                stories = db.get_user_stories_by_epic(epic['id'])
+                col1, col2, col3 = st.columns(3)
+                
+                with col1:
+                    st.caption(f"User Stories: {len(stories)}")
+                
+                with col2:
+                    st.caption(f"Status: {epic.get('status', 'Draft')}")
+                
+                with col3:
+                    if st.button(f"View Epic", key=f"view_epic_{epic['id']}"):
+                        st.session_state.selected_epic_id = epic['id']
+                        st.rerun()
+
+def show_legacy_generation_interface(llm, db):
+    """Legacy story generation interface (kept for backward compatibility)"""
+    pass  # Implementation moved to epic-centric approach
 
 def show_story_set_view(llm, db):
     """Show the selected story set view"""
@@ -361,10 +459,11 @@ def show_story_set_view(llm, db):
     display_user_stories(story_set['stories'], story_set['id'], editable=True)
 
 def main():
-    st.title("📝 User Story Generator")
-    st.markdown("Generate well-structured user stories with AI assistance")
+    st.title("📋 Epic & User Story Generator")
+    st.markdown("Create epics and generate well-structured user stories with AI assistance")
     
     initialize_session_state()
+    initialize_epic_session_state()
     
     if 'OPENAI_API_KEY' not in os.environ and not st.session_state.get('api_key_set'):
         st.warning("⚠️ Please set your OpenAI API key")
@@ -378,16 +477,27 @@ def main():
     db = DatabaseManager()
     llm = LLMHandler()
     
-    # Sidebar for story sets
-    story_sets_sidebar()
+    # Sidebar for epics
+    epics_sidebar(db)
     
     # Main content area
-    if st.session_state.selected_story_set_id:
-        # Show selected story set
-        show_story_set_view(llm, db)
+    if st.session_state.get('epic_creation_mode', False):
+        # Show epic creation form
+        epic_creation_form(llm, db)
+    elif st.session_state.selected_epic_id:
+        # Show selected epic detail view
+        epics = db.get_epics(st.session_state.session_id)
+        selected_epic = next((epic for epic in epics if epic['id'] == st.session_state.selected_epic_id), None)
+        
+        if selected_epic:
+            epic_detail_view(selected_epic, llm, db)
+        else:
+            st.error("Epic not found")
+            st.session_state.selected_epic_id = None
+            st.rerun()
     else:
-        # Show story generation interface
-        show_generation_interface(llm, db)
+        # Show welcome/overview page
+        show_overview_page(db)
 
 if __name__ == "__main__":
     main()
